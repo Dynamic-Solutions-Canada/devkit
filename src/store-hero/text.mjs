@@ -1,13 +1,15 @@
 /**
  * Line breaking for hero text. SVG has no text wrapping, so devkit breaks lines itself: it finds
- * break opportunities with `Intl.Segmenter` (which knows Japanese and Chinese words), measures
- * candidate lines with a caller-supplied function, and balances the lines the way CSS
+ * break opportunities with `Intl.Segmenter` (which knows Japanese and Chinese words), narrows
+ * them in Japanese and Chinese to phrase boundaries with BudouX (see `phraseBoundaries`),
+ * measures candidate lines with a caller-supplied function, and balances the lines the way CSS
  * `text-wrap: balance` does, so a two-line headline is two similar lines rather than a long line
  * and a widow.
  *
  * Measuring is injected so this module stays pure and testable; the renderer measures with resvg
  * and the real fonts.
  */
+import { Parser, jaModel, zhHansModel, zhHantModel } from 'budoux'
 
 /** Opening brackets and quotes, which stay with the word after them. */
 const OPENING = new Set('([{«‘“〈《「『【〔（［｛')
@@ -16,16 +18,66 @@ const OPENING = new Set('([{«‘“〈《「『【〔（［｛')
 const CJK = /[⺀-鿿가-힯豈-﫿＀-￯]/u
 
 /**
- * Splits a paragraph into unbreakable units, each `{ text, spaceAfter }`. A line may break after
- * any unit: at a space (which is then dropped) or, between CJK words, with no space at all.
- * Punctuation stays with the word before it, and an opening bracket with the word after it.
+ * BudouX models by language and script, as `Intl.Locale#maximize` reports them. Korean is not
+ * here because it spaces its words, and Thai because its words are not treated as CJK above.
  */
-export function breakUnits(text, locale) {
+const PHRASE_MODELS = {
+  ja: { Jpan: jaModel },
+  zh: { Hans: zhHansModel, Hant: zhHantModel },
+}
+
+/** One BudouX parser per model, built on first use: building one indexes its whole model. */
+const phraseParsers = new Map()
+
+/** The BudouX model for `locale`, or undefined when it has none. */
+function phraseModel(locale) {
+  const { language, script } = new Intl.Locale(locale).maximize()
+  return PHRASE_MODELS[language]?.[script]
+}
+
+/** Whether `locale` breaks Japanese or Chinese text between phrases (see `phraseBoundaries`). */
+function hasPhrases(locale) {
+  return phraseModel(locale) !== undefined
+}
+
+/**
+ * Where BudouX would break `text` into phrases, for a locale it has a model for: the UTF-16
+ * offsets of each phrase start after the first. ICU word segmentation alone splits a particle or
+ * verb ending from its word ("プリンター / と", "選 / んで"), so a line could start with one; a
+ * phrase keeps them together ("プリンターと", "選んで"), as CSS `word-break: auto-phrase` does.
+ *
+ * @returns {Set<number> | null} the offsets, or null when the locale has no phrase model, so the
+ *   caller keeps every word break
+ */
+function phraseBoundaries(text, locale) {
+  const model = phraseModel(locale)
+  if (!model) return null
+
+  if (!phraseParsers.has(model)) phraseParsers.set(model, new Parser(model))
+  return new Set(phraseParsers.get(model).parseBoundaries(text))
+}
+
+/**
+ * Splits a paragraph into unbreakable units, each `{ text, spaceAfter }`. A line may break after
+ * any unit: at a space (which is then dropped) or, between CJK words, with no space at all. In
+ * Japanese and Chinese a break between CJK words also needs a phrase boundary (see
+ * `phraseBoundaries`), so a unit there is a phrase rather than a word, unless `phrases` is false.
+ * Punctuation stays with the word before it, and an opening bracket with the word after it.
+ *
+ * @param {string} text
+ * @param {string} locale
+ * @param {{ phrases?: boolean }} [options] `phrases: false` breaks between any CJK words, for text
+ *   that does not fit when it may only break between phrases (see `fitText`)
+ */
+export function breakUnits(text, locale, { phrases: byPhrase = true } = {}) {
   const segmenter = new Intl.Segmenter(locale, { granularity: 'word' })
+  const phrases = byPhrase ? phraseBoundaries(text, locale) : null
   const units = []
   let prefix = ''
+  // Where the pending opening bracket starts, which is where its unit starts.
+  let prefixIndex = 0
 
-  for (const { segment, isWordLike } of segmenter.segment(text)) {
+  for (const { segment, index, isWordLike } of segmenter.segment(text)) {
     const previous = units.at(-1)
 
     // Whitespace is a break opportunity, not content.
@@ -39,19 +91,25 @@ export function breakUnits(text, locale) {
       !isWordLike &&
       [...segment].every((character) => OPENING.has(character))
     ) {
+      if (!prefix) prefixIndex = index
       prefix += segment
       continue
     }
 
+    const start = prefix ? prefixIndex : index
     const piece = prefix + segment
     prefix = ''
 
     // Other punctuation, and a word that touches the previous one in a non-CJK script, cannot
-    // start a line, so they join the unit before them.
+    // start a line, so they join the unit before them. So does a CJK word that does not start a
+    // phrase, in a language with a phrase model.
     const touchesCjk =
       previous && (CJK.test(previous.text.at(-1)) || CJK.test(piece[0]))
+    const midPhrase = phrases !== null && !phrases.has(start)
     const joinsPrevious =
-      previous && !previous.spaceAfter && (!isWordLike || !touchesCjk)
+      previous &&
+      !previous.spaceAfter &&
+      (!isWordLike || !touchesCjk || midPhrase)
     if (joinsPrevious) {
       previous.text += piece
       continue
@@ -246,11 +304,11 @@ function breakParagraph(units, maxWidth, measure) {
  * @returns {{ lines: string[], loneWords: number }} the lines, and how many of them hold a single
  *   word from a paragraph of several (a line such as "every" between two fuller ones)
  */
-function wrapParagraphs(text, { locale, maxWidth, measure }) {
+function wrapParagraphs(text, { locale, maxWidth, measure, phrases = true }) {
   const lines = []
   let loneWords = 0
   for (const paragraph of text.split('\n')) {
-    const units = breakUnits(paragraph.trim(), locale)
+    const units = breakUnits(paragraph.trim(), locale, { phrases })
     const wrapped = breakParagraph(units, maxWidth, measure)
     for (const line of wrapped) lines.push(lineText(line))
     loneWords += countLoneWords(wrapped, units)
@@ -289,6 +347,10 @@ export const LONE_WORD_SHRINK = 0.15
  * no size removes does not keep an extra line), so the headline breaks at phrases rather than one
  * word short. If none does, the largest fitting size stands.
  *
+ * Japanese and Chinese break only between phrases (see `breakUnits`). When no size fits that
+ * way, for example a long headline in two lines, they break between words instead, as before
+ * phrases existed, rather than fail.
+ *
  * @param {string} text
  * @param {{ locale: string, sizes: number[], maxWidth: number, maxLines: number,
  *   maxHeight?: number, lineHeight?: number,
@@ -307,37 +369,52 @@ export function fitText(
     measureAt,
   },
 ) {
-  /** The wrap at `size`, or null when it breaks one of the limits. */
-  function fitAt(size) {
-    const measure = measureAt(size)
-    const wrapped = wrapParagraphs(text, { locale, maxWidth, measure })
-    const { lines } = wrapped
-    const fitsLines =
-      lines.length <= maxLines && lines.length * size * lineHeight <= maxHeight
-    const fitsWidth = lines.every((line) => measure(line) <= maxWidth)
-    return fitsLines && fitsWidth ? { size, ...wrapped } : null
-  }
-
-  // The largest size that fits at all.
-  let largestIndex = -1
-  let best = null
-  for (const [index, size] of sizes.entries()) {
-    best = fitAt(size)
-    if (best) {
-      largestIndex = index
-      break
+  /**
+   * The largest size that fits, then a little smaller to keep a word from standing alone, with
+   * breaks between phrases or (`phrases` false) between any words.
+   */
+  function fitBy(phrases) {
+    /** The wrap at `size`, or null when it breaks one of the limits. */
+    function fitAt(size) {
+      const measure = measureAt(size)
+      const wrapped = wrapParagraphs(text, {
+        locale,
+        maxWidth,
+        measure,
+        phrases,
+      })
+      const { lines } = wrapped
+      const fitsLines =
+        lines.length <= maxLines &&
+        lines.length * size * lineHeight <= maxHeight
+      const fitsWidth = lines.every((line) => measure(line) <= maxWidth)
+      return fitsLines && fitsWidth ? { size, ...wrapped } : null
     }
-  }
-  if (!best) return null
 
-  // A lone word: look a little smaller for a size that keeps it with its neighbours.
-  const floor = best.size * (1 - LONE_WORD_SHRINK)
-  for (const size of sizes.slice(largestIndex + 1)) {
-    if (best.loneWords === 0 || size < floor) break
-    const candidate = fitAt(size)
-    if (candidate && isFewerLoneWords(candidate, best)) best = candidate
+    // The largest size that fits at all.
+    let largestIndex = -1
+    let best = null
+    for (const [index, size] of sizes.entries()) {
+      best = fitAt(size)
+      if (best) {
+        largestIndex = index
+        break
+      }
+    }
+    if (!best) return null
+
+    // A lone word: look a little smaller for a size that keeps it with its neighbours.
+    const floor = best.size * (1 - LONE_WORD_SHRINK)
+    for (const size of sizes.slice(largestIndex + 1)) {
+      if (best.loneWords === 0 || size < floor) break
+      const candidate = fitAt(size)
+      if (candidate && isFewerLoneWords(candidate, best)) best = candidate
+    }
+    return { size: best.size, lines: best.lines }
   }
-  return { size: best.size, lines: best.lines }
+
+  // Only a locale with phrase breaks has a second, looser way to try.
+  return fitBy(true) ?? (hasPhrases(locale) ? fitBy(false) : null)
 }
 
 /**
