@@ -163,19 +163,56 @@ test('breakUnits breaks Latin text at spaces and keeps punctuation with its word
   assert.ok(units.slice(0, -1).every((unit) => unit.spaceAfter))
 })
 
-test('breakUnits breaks Japanese and Chinese between words, never before closing punctuation', () => {
-  const japanese = breakUnits('すべての部屋を、ワンクリックで。', 'ja-JP').map(
-    (unit) => unit.text,
-  )
-  assert.ok(japanese.length > 3, 'Japanese splits into several words')
-  assert.equal(japanese.join(''), 'すべての部屋を、ワンクリックで。')
-  for (const unit of japanese) assert.doesNotMatch(unit, /^[、。]/)
+test('breakUnits breaks Japanese and Chinese between phrases, never before closing punctuation', () => {
+  const texts = (text, locale, options) =>
+    breakUnits(text, locale, options).map((unit) => unit.text)
 
-  const chinese = breakUnits('在任何耳机上平衡游戏和聊天音频。', 'zh-CN').map(
-    (unit) => unit.text,
+  // ICU words alone would start a line with the particle と, or split 選んで.
+  assert.deepEqual(
+    texts('すべてのプリンターとプロジェクトを、あらゆるデバイスで。', 'ja-JP'),
+    [
+      'すべての',
+      'プリンターと',
+      'プロジェクトを、',
+      'あらゆる',
+      'デバイスで。',
+    ],
   )
+  assert.deepEqual(texts('プリンターを選んで造形を送信', 'ja-JP'), [
+    'プリンターを',
+    '選んで',
+    '造形を',
+    '送信',
+  ])
+  for (const unit of texts('すべての部屋を、ワンクリックで。', 'ja-JP')) {
+    assert.doesNotMatch(unit, /^[、。]/)
+  }
+
+  const chinese = texts('在任何耳机上平衡游戏和聊天音频。', 'zh-CN')
   assert.ok(chinese.length > 3)
+  assert.equal(chinese.join(''), '在任何耳机上平衡游戏和聊天音频。')
   assert.match(chinese.at(-1), /。$/)
+  assert.ok(texts('选择打印机并发送打印任务', 'zh-Hans').includes('打印机'))
+
+  // Without phrases, every word boundary is a break again.
+  assert.deepEqual(texts('すべてのプリンターと', 'ja-JP', { phrases: false }), [
+    'すべて',
+    'の',
+    'プリンター',
+    'と',
+  ])
+})
+
+test('breakUnits leaves languages without a phrase model as words', () => {
+  // Korean spaces its words; Latin text never had CJK breaks to narrow.
+  assert.deepEqual(
+    breakUnits('모든 프린터를 한눈에', 'ko-KR').map((unit) => unit.text),
+    ['모든', '프린터를', '한눈에'],
+  )
+  assert.deepEqual(
+    breakUnits('Every printer, on every device.', 'en-US', { phrases: false }),
+    breakUnits('Every printer, on every device.', 'en-US'),
+  )
 })
 
 test('wrapText balances lines instead of leaving a widow', () => {
@@ -259,6 +296,39 @@ test('fitText goes a little smaller to keep a word from standing alone on a line
     'on every',
     'device.',
   ])
+})
+
+test('fitText breaks Japanese at phrases, and between words only when phrases cannot fit', () => {
+  const text = 'すべてのプリンターとプロジェクトを、あらゆるデバイスで。'
+  const options = { locale: 'ja-JP', measureAt: monospace }
+
+  assert.deepEqual(
+    fitText(text, { ...options, sizes: [20], maxWidth: 100, maxLines: 3 }),
+    {
+      size: 20,
+      lines: [
+        'すべてのプリンターと',
+        'プロジェクトを、',
+        'あらゆるデバイスで。',
+      ],
+    },
+  )
+
+  // Two lines of phrases need 18 characters; a smaller size that holds them wins.
+  assert.equal(
+    fitText(text, { ...options, sizes: [20, 16], maxWidth: 160, maxLines: 2 })
+      .size,
+    16,
+  )
+
+  // With no size that holds phrases, it breaks between words rather than fail.
+  assert.deepEqual(
+    fitText(text, { ...options, sizes: [20], maxWidth: 160, maxLines: 2 }),
+    {
+      size: 20,
+      lines: ['すべてのプリンターとプロジェクト', 'を、あらゆるデバイスで。'],
+    },
+  )
 })
 
 test('fitText keeps the largest size when no word is alone, or a one-word line is forced', () => {

@@ -48,6 +48,9 @@
     "test": "node bin/devkit-test.mjs",
     "validate": "npm run lint && npm run format:check && npm run test"
   },
+  "dependencies": {
+    "budoux": "0.10.4"
+  },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@resvg/resvg-js": "2.6.2",
