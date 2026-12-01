@@ -30,6 +30,12 @@ on:
 
 permissions: {}
 
+# An explicit `shell: bash` runs each step with `-o pipefail`, so a failed command inside a pipe
+# fails the step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   generate:
     name: Regenerate notices
@@ -62,12 +68,14 @@ jobs:
 
       - name: Install each standalone lockfile the notices read, without scripts
         run: |
-          node_modules/.bin/devkit-notices --list lockfiles | while IFS= read -r folder; do
+          # Captured first, so a devkit too old for `--list` (before v0.33.0) fails the step.
+          lockfiles="$(node_modules/.bin/devkit-notices --list lockfiles)"
+          while IFS= read -r folder; do
             if [ "$folder" = . ]; then
               continue
             fi
             npm ci --ignore-scripts --no-audit --no-fund --prefix "$folder"
-          done
+          done <<< "$lockfiles"
 
       - name: Regenerate the notices
         run: node_modules/.bin/devkit-notices
@@ -77,7 +85,8 @@ jobs:
       - name: Collect the changed notices
         id: collect
         run: |
-          mapfile -t outputs < <(node_modules/.bin/devkit-notices --list outputs)
+          listed="$(node_modules/.bin/devkit-notices --list outputs)"
+          mapfile -t outputs <<< "$listed"
           changed=()
           excludes=()
           for output in "${outputs[@]}"; do
@@ -139,7 +148,8 @@ jobs:
           CHANGED: ${{ needs.generate.outputs.changed }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
-          mapfile -t paths < <(jq -r '.[]' <<< "$CHANGED")
+          listed="$(jq -r '.[]' <<< "$CHANGED")"
+          mapfile -t paths <<< "$listed"
           for output in "${paths[@]}"; do
             case "/$output/" in
               */../* | //* | /.github/* | /.git/*)
@@ -170,6 +180,9 @@ jobs:
 
       # A push made with GITHUB_TOKEN starts no workflow runs (its pull_request runs wait for a
       # maintainer's approval), but a dispatch does, so the named checks run on the new commit.
+      # A dispatched run is not a Dependabot run: it gets the repo's Actions secrets and its own
+      # permissions while it installs the bumped packages with their scripts. So only a workflow
+      # that names no secret and grants no write permission is dispatched.
       - name: Run the caller's checks on the new commit
         if: env.pushed == 'true' && inputs.rerun-workflows != ''
         env:
@@ -178,6 +191,15 @@ jobs:
           WORKFLOWS: ${{ inputs.rerun-workflows }}
         run: |
           for workflow in $WORKFLOWS; do
+            file=".github/workflows/$workflow"
+            if [ ! -f "$file" ]; then
+              echo "::error::rerun-workflows names $workflow, which is not in .github/workflows"
+              exit 1
+            fi
+            if grep -nE 'secrets\.|secrets: inherit|: *write|write-all' "$file"; then
+              echo "::error::$workflow names a secret or grants write access, so it is not rerun here"
+              exit 1
+            fi
             gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$HEAD_REF"
             echo "Dispatched $workflow on $HEAD_REF"
           done

@@ -29,6 +29,7 @@ function codeLines(text) {
 test('the workflow grants nothing by default and runs only for Dependabot pull requests from this repo', () => {
   assert.match(workflow, /\non:\n {2}workflow_call:/)
   assert.match(workflow, /\npermissions: \{\}\n/)
+  assert.match(workflow, /\ndefaults:\n {2}run:\n {4}shell: bash\n/)
 
   const generate = job('generate')
   assert.match(generate, /github\.event_name == 'pull_request'/)
@@ -67,5 +68,11 @@ test('the pushing job installs nothing, runs no repo code and lets Dependabot re
     assert.doesNotMatch(line, /\b(npm|npx|node|node_modules)\b/, line)
   }
   assert.match(commit, /\[dependabot skip\]/)
+  // A dispatched rerun has the repo's secrets, so a workflow that names one is never dispatched.
+  assert.ok(
+    commit.includes(
+      `grep -nE 'secrets\\.|secrets: inherit|: *write|write-all'`,
+    ),
+  )
   assert.match(commit, /git push origin "HEAD:refs\/heads\/\$HEAD_REF"/)
 })
