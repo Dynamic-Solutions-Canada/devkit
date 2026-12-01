@@ -293,7 +293,7 @@ Rendering uses `@resvg/resvg-js`, which devkit does not install: add it to the r
 
 ### Third-party notices
 
-`devkit-notices` writes one third-party notices file per deliverable: every package in the production dependency closure of what that deliverable ships, once each, sorted, with its declared licence, author, repository and the LICENSE, COPYING, NOTICE or UNLICENSE text it ships. `devkit-notices --check` (for `validate`) builds them in memory and fails when a file is missing or out of date. List the deliverables in `devkit.config.mjs`:
+`devkit-notices` writes one third-party notices file per deliverable: every package in the production dependency closure of what that deliverable ships, once each, sorted, with its declared licence, author, repository and the LICENSE, COPYING, NOTICE or UNLICENSE text it ships. `devkit-notices --check` builds them in memory and fails when a committed file is missing or out of date. List the deliverables in `devkit.config.mjs`:
 
 ```js
 export default {
@@ -315,7 +315,7 @@ Both commands fail on a package that declares no licence and ships no licence fi
 
 Linux x64 is the canonical platform. Packages that exist for one platform only, such as `@esbuild/linux-x64` or `@rollup/rollup-linux-x64-gnu`, appear as they are installed there, so run `--check` on Linux x64, as WSL, CI and the production images do; another platform reports drift. A deliverable built for several architectures, such as an arm64 build beside the x64 one, takes its notices from the x64 closure: the arm64 build differs only in its native binary packages, and the app says so in its own docs.
 
-Commit the files and check them in `validate`, or generate them in the build instead (`"build": "devkit-notices && vite build"`) and git-ignore them. A Docker build that runs it needs `devkit.config.mjs` copied in and devkit installed, which `npm ci` does when dev dependencies are installed. Hand-written credits for software that is not an npm package stay in the app.
+Generate the files in the build that ships them and git-ignore them, rather than committing them. A committed file is stale as soon as a production dependency changes, so every Dependabot pull request fails `--check` until someone regenerates it; a generated one always lists what that build installed, and generation still fails on a package with no usable licence. Run it before the bundler copies the file, in the build and the dev server alike, so a link to it works in development too: in a web workspace, `"prebuild": "npm --prefix ../.. run notices"` and the same for `predev`. The command reads `devkit.config.mjs` from the current directory, so a workspace script runs it from the repo root, as that example does, and `--only` scopes a build to its own deliverable. A Docker build that runs it needs `devkit.config.mjs` copied in and devkit installed, which `npm ci` does when dev dependencies are installed. electron-builder only logs a missing `extraResources` file and carries on, so check that the packaged app contains the file. `--check` remains for a repo that still commits its files. Hand-written credits for software that is not an npm package stay in the app.
 
 ### Store heroes
 
