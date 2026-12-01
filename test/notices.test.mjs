@@ -484,3 +484,47 @@ test('--only processes just the named deliverables and refuses an unknown output
   assert.match(run(root, '--only').stderr, /--only needs an output path/)
   assert.match(run(root, '--chek').stderr, /unknown argument --chek/)
 })
+
+test('--list names the lockfile folders to install and the outputs, before anything is installed', (t) => {
+  // Nothing is installed: the shared Dependabot workflow lists before installing the standalone folders.
+  const root = tempRoot(t)
+  write(root, 'package-lock.json', '{}')
+  write(root, 'apps/linux/package-lock.json', '{}')
+  const linux = {
+    title: 'Linux app',
+    packages: ['apps/linux', 'packages/shared'],
+    output: 'apps/linux/NOTICES.txt',
+  }
+  write(
+    root,
+    'devkit.config.mjs',
+    `export default { notices: ${JSON.stringify([webDeliverable, linux])} }`,
+  )
+
+  const lockfiles = run(root, '--list', 'lockfiles')
+  assert.equal(lockfiles.status, 0, lockfiles.stderr)
+  assert.equal(lockfiles.stdout, '.\napps/linux\n')
+
+  const outputs = run(root, '--list', 'outputs')
+  assert.equal(outputs.status, 0, outputs.stderr)
+  assert.equal(outputs.stdout, `${webDeliverable.output}\n${linux.output}\n`)
+
+  const only = run(root, '--list', 'lockfiles', '--only', webDeliverable.output)
+  assert.equal(only.stdout, '.\n')
+
+  assert.match(
+    run(root, '--list', 'files').stderr,
+    /--list takes lockfiles or outputs, not files/,
+  )
+  assert.match(run(root, '--list').stderr, /--list needs lockfiles or outputs/)
+  assert.match(
+    run(root, '--check', '--list', 'outputs').stderr,
+    /use --check or --list, not both/,
+  )
+})
+
+test('--list refuses a config with no notices block', (t) => {
+  const root = tempRoot(t)
+  write(root, 'devkit.config.mjs', 'export default {}')
+  assert.match(run(root, '--list', 'outputs').stderr, /add a `notices` block/)
+})

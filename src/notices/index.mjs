@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
-import { closureDirectories } from './lockfile.mjs'
+import { closureDirectories, lockfileFolder } from './lockfile.mjs'
 import { compare, isThirdParty, readPackage } from './packages.mjs'
 import { renderNotices } from './render.mjs'
 
@@ -86,16 +86,53 @@ export function selectDeliverables(notices, only = []) {
   return notices.filter((deliverable) => only.includes(deliverable.output))
 }
 
-/**
- * Builds every deliverable in memory as `{ output, text, count }`. Throws one error listing every
- * licence problem across them, so a run never writes a partial set.
- */
-export function planNotices(root, notices) {
+/** Throws when the config lists no deliverables, so a run never silently does nothing. */
+function requireNotices(notices) {
   if (notices.length === 0) {
     throw new Error(
       'devkit-notices: add a `notices` block to devkit.config.mjs; see "Third-party notices" in devkit\'s README',
     )
   }
+}
+
+/**
+ * Lists what a deliverable set needs, for a script that installs and regenerates the notices
+ * without knowing the repo's layout (the shared Dependabot workflow):
+ * - `lockfiles`: the repo-relative folders whose `package-lock.json` the walks read, the root
+ *   (`.`) first, each once. Run `npm ci` in each before writing the notices.
+ * - `outputs`: every deliverable's `output`, in config order.
+ * It reads no installed package, so it works before the standalone folders are installed.
+ * @param {string} root The repo checkout.
+ * @param {object[]} notices The `notices` block of `devkit.config.mjs`.
+ * @param {string} what `lockfiles` or `outputs`.
+ * @returns {string[]}
+ */
+export function listNotices(root, notices, what) {
+  requireNotices(notices)
+  if (what === 'outputs') {
+    return notices.map((deliverable) => deliverable.output)
+  }
+  if (what !== 'lockfiles') {
+    throw new Error(
+      `devkit-notices: --list takes lockfiles or outputs, not ${what}`,
+    )
+  }
+
+  const folders = new Set(['.'])
+  for (const deliverable of notices) {
+    for (const folder of deliverable.packages) {
+      folders.add(lockfileFolder(root, folder))
+    }
+  }
+  return [...folders]
+}
+
+/**
+ * Builds every deliverable in memory as `{ output, text, count }`. Throws one error listing every
+ * licence problem across them, so a run never writes a partial set.
+ */
+export function planNotices(root, notices) {
+  requireNotices(notices)
 
   const planned = []
   const problems = []

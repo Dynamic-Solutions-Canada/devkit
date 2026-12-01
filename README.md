@@ -317,6 +317,35 @@ Linux x64 is the canonical platform. Packages that exist for one platform only, 
 
 Commit the files and check them in `validate`, or generate them in the build instead (`"build": "devkit-notices && vite build"`) and git-ignore them. A Docker build that runs it needs `devkit.config.mjs` copied in and devkit installed, which `npm ci` does when dev dependencies are installed. Hand-written credits for software that is not an npm package stay in the app.
 
+`--list lockfiles` prints the folders to run `npm ci` in before writing (`.` for the root, then each `packages` folder with its own lockfile), and `--list outputs` the files it writes, one per line, so a script can regenerate the notices without knowing the repo's layout. Neither reads an installed package.
+
+#### Third-party notices on Dependabot pull requests
+
+When the files are committed and checked, every Dependabot bump of a shipped dependency fails `--check` until someone runs `devkit-notices` and commits the result. devkit's reusable workflow `.github/workflows/dependabot-notices.yml` does that instead: on a Dependabot pull request it installs, regenerates the notices, commits any change to the pull request's branch, and runs the workflows you name again on that commit. Call it from a workflow of its own, pinned to the same tag as devkit in `package.json`:
+
+```yaml
+name: Dependabot notices
+
+on: pull_request
+
+permissions: {}
+
+jobs:
+  notices:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    uses: Dynamic-Solutions-Canada/devkit/.github/workflows/dependabot-notices.yml@v0.33.0
+    permissions:
+      contents: write # push the regenerated notices to the Dependabot branch
+      actions: write # run the checks again on that commit
+    with:
+      rerun-workflows: ci.yml # space-separated; each needs a workflow_dispatch trigger
+```
+
+- **Rerunning the checks:** a commit pushed with the workflow's own token starts no `pull_request` runs (GitHub creates them waiting for a maintainer's approval), so the workflow dispatches each workflow in `rerun-workflows` on the branch instead. Add `workflow_dispatch:` to their triggers. Their checks then appear on the pull request's new head commit; workflows you do not list, such as CodeQL, keep their results from Dependabot's own commit.
+- **Security:** it needs no secret, GitHub App or deploy key. The job that installs and regenerates has a read-only token and runs `npm ci --ignore-scripts`, so no dependency code runs, the bumped package's included. The job that pushes installs nothing and runs no repo code; it accepts only the files `--list outputs` names and refuses anything under `.github/`. It runs only for Dependabot's pull requests from a branch in the repo, never for a fork.
+- **Dependabot keeps rebasing:** the commit message carries `[dependabot skip]`, so Dependabot still rebases and force-pushes its branch. That drops the notices commit, and the workflow adds it again on Dependabot's push.
+- **Requirements:** the installed devkit must be v0.33.0 or later (for `--list`), the Node version comes from `.nvmrc` (input `node-version-file`), and the notices must already pass `--check` on the base branch, since the workflow fixes only what the bump changes. A repo that generates its notices in the build and git-ignores them needs none of this.
+
 ### Store heroes
 
 `devkit-store-hero` draws a listing's first Store screenshot, the only one Store search shows, as a generated hero in every listing locale, and `devkit-store-hero --check` (for `validate`) fails when a committed hero no longer matches its inputs. It has two layouts:

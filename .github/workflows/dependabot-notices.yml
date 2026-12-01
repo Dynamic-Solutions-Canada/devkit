@@ -1,0 +1,183 @@
+name: Dependabot notices
+
+# A reusable workflow for apps that commit their third-party notices and check them with
+# `devkit-notices --check`. On a Dependabot pull request it regenerates the notices, commits any
+# change to the pull request's branch, and runs the caller's named workflows again on that commit,
+# so a dependency bump does not wait on someone to run `devkit-notices` by hand. README:
+# "Third-party notices on Dependabot pull requests".
+#
+# Security: the generating job holds a read-only token and installs with `--ignore-scripts`, so no
+# dependency code runs at all, and the job that can push installs nothing and runs no repo code. It
+# needs no secret, App or deploy key: GITHUB_TOKEN pushes the commit, and because pushes made with
+# that token start no workflow runs of their own, it dispatches the caller's checks instead.
+
+on:
+  workflow_call:
+    inputs:
+      rerun-workflows:
+        description: >-
+          Space-separated workflow file names in the calling repo (for example `ci.yml
+          linux-desktop-check.yml`) to run on the regenerated commit. Each needs a
+          `workflow_dispatch` trigger.
+        type: string
+        required: false
+        default: ""
+      node-version-file:
+        description: The file setup-node reads the Node version from.
+        type: string
+        required: false
+        default: .nvmrc
+
+permissions: {}
+
+jobs:
+  generate:
+    name: Regenerate notices
+    # Dependabot's own pull requests only, from a branch in this repo. A fork's pull request gets a
+    # read-only token anyway; the check keeps the push job from even being attempted.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15 # an install without scripts and a notices run take a few minutes
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.collect.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ${{ inputs.node-version-file }}
+
+      # `--ignore-scripts` keeps every install script, the bumped packages' included, from running.
+      # devkit-notices only reads the installed files, so it needs none of them.
+      - name: Install the root dependencies without scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install each standalone lockfile the notices read, without scripts
+        run: |
+          node_modules/.bin/devkit-notices --list lockfiles | while IFS= read -r folder; do
+            if [ "$folder" = . ]; then
+              continue
+            fi
+            npm ci --ignore-scripts --no-audit --no-fund --prefix "$folder"
+          done
+
+      - name: Regenerate the notices
+        run: node_modules/.bin/devkit-notices
+
+      # Keep only the notices outputs that changed. Anything else the run touched is refused, so
+      # the push job can trust the list it is given.
+      - name: Collect the changed notices
+        id: collect
+        run: |
+          mapfile -t outputs < <(node_modules/.bin/devkit-notices --list outputs)
+          changed=()
+          excludes=()
+          for output in "${outputs[@]}"; do
+            excludes+=(":(exclude)$output")
+            if [ -n "$(git status --porcelain -- "$output")" ]; then
+              changed+=("$output")
+              mkdir -p "$RUNNER_TEMP/notices/$(dirname -- "$output")"
+              cp -- "$output" "$RUNNER_TEMP/notices/$output"
+            fi
+          done
+
+          other="$(git status --porcelain -- . "${excludes[@]}")"
+          if [ -n "$other" ]; then
+            echo "::error::Regenerating the notices changed files that are not notices outputs:"
+            echo "$other"
+            exit 1
+          fi
+
+          echo "changed=$(jq -cn '$ARGS.positional' --args "${changed[@]}")" >> "$GITHUB_OUTPUT"
+          echo "Changed notices: ${changed[*]:-none}"
+
+      - if: steps.collect.outputs.changed != '[]'
+        uses: actions/upload-artifact@v7
+        with:
+          name: dependabot-notices
+          path: ${{ runner.temp }}/notices
+          if-no-files-found: error
+          retention-days: 1
+
+  commit:
+    name: Commit notices
+    needs: generate
+    if: needs.generate.outputs.changed != '[]' && needs.generate.outputs.changed != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # A newer Dependabot push supersedes this one; its own run commits the notices instead.
+    concurrency:
+      group: dependabot-notices-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: write # push the commit to the Dependabot branch
+      actions: write # dispatch the caller's checks on it
+    steps:
+      # This job installs nothing and runs no repo code: it copies files and pushes.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dependabot-notices
+          path: ${{ runner.temp }}/notices
+
+      # `[dependabot skip]` lets Dependabot still rebase and force-push the branch; without it,
+      # Dependabot stops updating a pull request once someone else has pushed to it. A rebase drops
+      # this commit, and this workflow then runs again on Dependabot's push and adds it back.
+      - name: Commit and push the notices
+        env:
+          CHANGED: ${{ needs.generate.outputs.changed }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          mapfile -t paths < <(jq -r '.[]' <<< "$CHANGED")
+          for output in "${paths[@]}"; do
+            case "/$output/" in
+              */../* | //* | /.github/* | /.git/*)
+                echo "::error::Refusing to write $output"
+                exit 1
+                ;;
+            esac
+            if [ ! -f "$RUNNER_TEMP/notices/$output" ]; then
+              echo "::error::The artifact has no $output"
+              exit 1
+            fi
+            mkdir -p -- "$(dirname -- "$output")"
+            cp -- "$RUNNER_TEMP/notices/$output" "$output"
+            git add -- "$output"
+          done
+
+          if git diff --cached --quiet; then
+            echo "The notices are already current."
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898299+github-actions[bot]@users.noreply.github.com' \
+            commit --quiet -m 'Regenerate third-party notices [dependabot skip]' \
+            -m 'devkit-notices, run by the Dependabot notices workflow.'
+          # The head SHA is the parent, so this fails rather than overwrites if the branch moved.
+          git push origin "HEAD:refs/heads/$HEAD_REF"
+          echo "pushed=true" >> "$GITHUB_ENV"
+
+      # A push made with GITHUB_TOKEN starts no workflow runs (its pull_request runs wait for a
+      # maintainer's approval), but a dispatch does, so the named checks run on the new commit.
+      - name: Run the caller's checks on the new commit
+        if: env.pushed == 'true' && inputs.rerun-workflows != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          WORKFLOWS: ${{ inputs.rerun-workflows }}
+        run: |
+          for workflow in $WORKFLOWS; do
+            gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$HEAD_REF"
+            echo "Dispatched $workflow on $HEAD_REF"
+          done

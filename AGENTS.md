@@ -8,7 +8,7 @@ This repo follows the shared standards at https://github.com/Dynamic-Solutions-C
 
 ## Architecture
 
-devkit owns a hostname, port and database per checkout and worktree, the routing proxy, `devkit.config.mjs`, the `devkit` and `devproxy` commands, and development data snapshots. It does not own production deployment, CI, or an app's own dev processes; it may supply templates that are written into an app, but it is never a runtime or production dependency of one.
+devkit owns a hostname, port and database per checkout and worktree, the routing proxy, `devkit.config.mjs`, the `devkit` and `devproxy` commands, and development data snapshots. It does not own production deployment, CI, or an app's own dev processes; it may supply templates that are written into an app, and reusable workflows an app calls by tag for a devkit command (`dependabot-notices.yml`), but it is never a runtime or production dependency of one.
 
 | Area                                                        | Files                                                                                        |
 | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -25,7 +25,7 @@ devkit owns a hostname, port and database per checkout and worktree, the routing
 | Database wait and Vite server helpers for apps              | `src/database-wait.mjs`, `bin/devkit-wait-for-db.mjs`, `src/vite.mjs` (the `./vite` export)  |
 | Icon generator for apps (`devkit-icons`)                    | `src/icons/`, `bin/devkit-icons.mjs`                                                         |
 | Pre-commit check for apps (`devkit-precommit`)              | `src/precommit.mjs`, `bin/devkit-precommit.mjs`                                              |
-| Third-party notices for apps (`devkit-notices`)             | `src/notices/`, `bin/devkit-notices.mjs`                                                     |
+| Third-party notices for apps (`devkit-notices`)             | `src/notices/`, `bin/devkit-notices.mjs`, `.github/workflows/dependabot-notices.yml`         |
 | First Store screenshot for apps (`devkit-store-hero`)       | `src/store-hero/`, `bin/devkit-store-hero.mjs`, `src/resvg.mjs`, `docs/examples/store-hero/` |
 | VS Code browser bridge                                      | `vscode-extension/`, built by `scripts/build-browser-extension.mjs`                          |
 
@@ -39,6 +39,7 @@ devkit owns a hostname, port and database per checkout and worktree, the routing
 - `templates/run-dev.mjs`, `templates/deploy-over-ssh.mjs` and `templates/generated-file-guard.mjs` are copied verbatim into every app and checked there by `devkit-init --check`, so any change to them, even whitespace, makes every app regenerate on its next pin bump. Change it only for a reason apps need, and say so in the release notes.
 - `templates/deploy-over-ssh.mjs` runs during a deploy, so it must never import devkit (D-045). Its tests run the server script against fake `git` and `docker`, never a real server.
 - `devkit-store-hero` draws with fonts pinned by SHA-256 in `src/store-hero/fonts.mjs` and downloaded on first use, never committed or shipped. Changing a font, a layout constant in `src/store-hero/layouts.mjs` or `draw.mjs`, or the resvg pin changes every app's heroes, and changing the `budoux` pin (its phrase models break Japanese and Chinese lines in `src/store-hero/text.mjs`) changes their Japanese and Chinese heroes: say so in the release notes, and re-render `docs/examples/store-hero/` (its test fails until you do).
+- `.github/workflows/dependabot-notices.yml` runs in apps with a write token on Dependabot pull requests. Its generating job stays read-only and installs with `--ignore-scripts`, and its pushing job installs and runs nothing; `test/dependabot-notices-workflow.test.mjs` holds both. Apps call it by tag, so a change reaches them only on a pin bump.
 - `src/vite.mjs` is loaded by apps' `vite.config` during production builds, so it must stay import-free and side-effect free.
 - Tests that need a private key build its PEM marker at run time, so no tracked file holds one for a scanner, or `devkit-precommit`, to refuse.
 - The README is the canonical usage doc that apps link to; change behaviour and its README section together.

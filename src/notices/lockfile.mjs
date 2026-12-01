@@ -49,15 +49,24 @@ export function closureDirectories(root, folder) {
 }
 
 /**
- * Reads the lockfile that governs `folder`: its own when it has one, otherwise the repo root's,
- * where `folder` must be a workspace. Returns the lockfile's folder, its `packages` map and the
- * location the walk starts from.
+ * The repo-relative folder whose `package-lock.json` governs `folder`: `folder` itself when it has
+ * its own lockfile, otherwise `.`, the repo root, where `folder` must be a workspace. That folder is
+ * where `npm ci` installs what the walk reads.
+ * @param {string} root The repo checkout.
+ * @param {string} folder A repo-relative package folder.
+ */
+export function lockfileFolder(root, folder) {
+  return existsSync(path.join(root, folder, 'package-lock.json')) ? folder : '.'
+}
+
+/**
+ * Reads the lockfile that governs `folder` (see `lockfileFolder`). Returns the lockfile's folder,
+ * its `packages` map and the location the walk starts from.
  */
 function readLockfile(root, folder) {
-  const own = path.join(root, folder, 'package-lock.json')
-  const standalone = existsSync(own)
+  const standalone = lockfileFolder(root, folder) !== '.'
   const lockRoot = standalone ? path.join(root, folder) : root
-  const file = standalone ? own : path.join(root, 'package-lock.json')
+  const file = path.join(lockRoot, 'package-lock.json')
   if (!existsSync(file)) {
     throw new Error(
       `devkit-notices: ${path.relative(root, file)} is missing; run npm install`,
