@@ -30,6 +30,7 @@ const ALL = {
   scripts: true,
   deploy: true,
   guard: true,
+  siteInstall: false,
 }
 
 /** Creates a temporary app containing `files` (path to contents) and returns its root. */
@@ -69,6 +70,8 @@ test('a fresh app gets the runner, lifecycle scripts and a first compose file', 
     'compose.dev.yml',
     'package.json',
     'scripts/deploy/deploy-over-ssh.mjs',
+    'scripts/deploy/install-site-files.mjs',
+    'scripts/deploy/install-site-files.sh',
     'scripts/dev/run-dev.mjs',
     'scripts/hooks/generated-file-guard.mjs',
   ])
@@ -156,12 +159,16 @@ test('opt-outs keep a hand-written runner, its dev script and compose file out o
     scripts: true,
     deploy: false,
     guard: false,
+    siteInstall: false,
   }
   writeTemplates({ root, generated })
 
   assert.ok(!existsSync(path.join(root, 'scripts/dev/run-dev.mjs')))
   assert.ok(!existsSync(path.join(root, 'compose.dev.yml')))
   assert.ok(!existsSync(path.join(root, 'scripts/deploy/deploy-over-ssh.mjs')))
+  assert.ok(
+    !existsSync(path.join(root, 'scripts/deploy/install-site-files.sh')),
+  )
   assert.equal(readJson(root, 'package.json').scripts['deploy:prod'], undefined)
   assert.equal(
     readJson(root, 'package.json').scripts.dev,
@@ -169,6 +176,39 @@ test('opt-outs keep a hand-written runner, its dev script and compose file out o
   )
   assert.deepEqual(checkTemplates({ root, generated }), [])
   assert.deepEqual(templateWarnings({ root, generated }), [])
+})
+
+test('a repo with its own deploy can take only the site installer, without a package.json', (t) => {
+  const root = app(t, {
+    'README.md': 'An infrastructure repo with no Node build.\n',
+  })
+  const generated = {
+    runner: false,
+    scripts: false,
+    deploy: false,
+    guard: false,
+    siteInstall: true,
+  }
+
+  assert.deepEqual(writeTemplates({ root, generated }).sort(), [
+    'scripts/deploy/install-site-files.mjs',
+    'scripts/deploy/install-site-files.sh',
+  ])
+  assert.ok(!existsSync(path.join(root, 'package.json')))
+  // Run on a server by path or through bash, so it carries the executable bit.
+  assert.ok(
+    statSync(path.join(root, 'scripts/deploy/install-site-files.sh')).mode &
+      0o100,
+  )
+  assert.deepEqual(checkTemplates({ root, generated }), [])
+
+  writeFileSync(
+    path.join(root, 'scripts/deploy/install-site-files.sh'),
+    '# edited\n',
+  )
+  assert.deepEqual(checkTemplates({ root, generated }), [
+    'scripts/deploy/install-site-files.sh',
+  ])
 })
 
 test('the app is told when the runner has no dev:container script to hand over to', (t) => {
@@ -217,6 +257,7 @@ test('generated opt-outs in devkit.config.mjs merge with the defaults and are va
     scripts: true,
     deploy: true,
     guard: true,
+    siteInstall: false,
   })
 
   // devkit-init never writes paseo.json, and leaves one an app still has alone.

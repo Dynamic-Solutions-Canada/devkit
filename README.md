@@ -115,13 +115,14 @@ Preflight reads these arguments from its own process. Runners that consume argum
 
 `devkit-init` writes the dev glue every app would otherwise copy by hand, and keeps it current:
 
-| Output                                   | What devkit owns                                                                                                                                                                               |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scripts/dev/run-dev.mjs`                | The whole file. Do not edit it.                                                                                                                                                                |
-| `package.json`                           | Exactly `dev` and the lifecycle scripts `dev:background`, `dev:down`, `dev:cleanup`, `dev:doctor`, `dev:bootstrap`, `dev:host` and `dev:prepare-worktree`. Every other script stays the app's. |
-| `scripts/deploy/deploy-over-ssh.mjs`     | The whole file, and the `deploy:prod` script that runs it. See [Deploying](#deploying).                                                                                                        |
-| `scripts/hooks/generated-file-guard.mjs` | The whole file, and its one `PreToolUse` registration in `.claude/settings.json`. See [Guarding generated files](#guarding-generated-files).                                                   |
-| `compose.dev.yml`                        | Nothing after the first write. It is created with a `node` service only when missing, and its environment list is the app's to complete.                                                       |
+| Output                                            | What devkit owns                                                                                                                                                                               |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts/dev/run-dev.mjs`                         | The whole file. Do not edit it.                                                                                                                                                                |
+| `package.json`                                    | Exactly `dev` and the lifecycle scripts `dev:background`, `dev:down`, `dev:cleanup`, `dev:doctor`, `dev:bootstrap`, `dev:host` and `dev:prepare-worktree`. Every other script stays the app's. |
+| `scripts/deploy/deploy-over-ssh.mjs`              | The whole file, and the `deploy:prod` script that runs it. See [Deploying](#deploying).                                                                                                        |
+| `scripts/deploy/install-site-files.sh` and `.mjs` | Both whole files, written with the deploy script or alone through `siteInstall`. See [Installing nginx files on a server](#installing-nginx-files-on-a-server).                                |
+| `scripts/hooks/generated-file-guard.mjs`          | The whole file, and its one `PreToolUse` registration in `.claude/settings.json`. See [Guarding generated files](#guarding-generated-files).                                                   |
+| `compose.dev.yml`                                 | Nothing after the first write. It is created with a `node` service only when missing, and its environment list is the app's to complete.                                                       |
 
 The container's `HOME` is `/tmp/devkit-home`, which nothing creates until npm first writes to it. If the app mounts anything under it, such as a named volume at `/tmp/devkit-home/.android` or a read-only `.ssh` bind mount, Docker creates `HOME` owned by root first, and `npm install` then fails with `EACCES`. Create it in the app's dev Dockerfile before such a mount: `RUN install -d -m 1777 /tmp/devkit-home`, adding the mount point (for example `/tmp/devkit-home/.android`) for a named volume so a new volume takes the same mode. It is world-writable, not owned by `node`, because the container runs as the host's user and group IDs.
 
@@ -140,7 +141,7 @@ export default {
 }
 ```
 
-`generated` takes `runner`, `scripts`, `deploy` and `guard`, each `true` by default. Like `devkit-test`, `devkit-init` needs no bootstrapped machine and runs on the Node that started it.
+`generated` takes `runner`, `scripts`, `deploy` and `guard`, each `true` by default, and `siteInstall`, `false` by default: set it for a repo with its own deploy that installs nginx files. A repo that takes only `siteInstall` needs no `package.json`. Like `devkit-test`, `devkit-init` needs no bootstrapped machine and runs on the Node that started it.
 
 ### Deploying
 
@@ -152,7 +153,7 @@ It refuses to start unless the local tree is clean and `HEAD` is a freshly fetch
 2. finds this checkout's running database container by its Compose labels (the service name and the checkout's folder), not through the compose files, so the lookup works on the deploy that first renames them. A docker error here stops the deploy; only no matching container counts as a first deploy with nothing to dump, and two matches are refused. It dumps the database from that container (`pg_dump`, or `mariadb-dump` when `database.engine` is `mariadb`), and stops unless the gzip file is intact and ends with the dump's completion line. An incomplete dump is deleted. The newest `backupsKept` dumps are kept. The backup folder is made private to the deploy user (700) and each dump is 600, since dumps hold every user's data. `--skip-backup` or `DEPLOY_BACKUP=0` skips this only when a dump exists another way.;
 3. fast-forwards the checkout to `main`, and stops unless it landed on the commit validated locally; when the repo has a `.gitmodules`, it then runs `git submodule sync --recursive` and `git submodule update --init --recursive`, so a build that imports a submodule gets the pinned commit;
 4. runs `docker compose up --build -d --wait`, and stops with the status and recent logs if a service is not healthy in time;
-5. installs the nginx site file if it changed: the previous file is copied to `site-backups/` beside the sites folder, the new one must pass `nginx -t`, and nginx reloads gracefully. A failed test puts the previous file back and fails the deploy;
+5. installs the nginx site file if it changed, with the [nginx file installer](#installing-nginx-files-on-a-server): the live configuration must already pass `nginx -t`, the previous file is copied to `site-backups/` beside the sites folder, the new one must pass `nginx -t`, and nginx reloads gracefully. A failed test puts the previous file back and fails the deploy. The file is read from the local checkout, which is the commit being deployed, and sent with the server script;
 6. prunes dangling images (`--no-prune` or `DEPLOY_PRUNE=0` skips it).
 
 `--dry-run` runs the local refusals and prints the server script without running anything.
@@ -202,7 +203,45 @@ export default {
 }
 ```
 
-An app that keeps its own deploy script sets `generated: { deploy: false }`.
+An app that keeps its own deploy script sets `generated: { deploy: false }`, and `siteInstall: true` if it installs nginx files.
+
+### Installing nginx files on a server
+
+Every product that runs behind the shared nginx installs its own files into nginx's folder on the server. `scripts/deploy/install-site-files.sh` does that one way for all of them (CTR-8), so the steps cannot drift between repos. It runs on the server and takes the files to install, which install and roll back as one set:
+
+```bash
+install-site-files.sh --dir /srv/nginx/conf.d --backups /srv/nginx/site-backups [--container nginx] \
+  --file <source> app.conf [--file <source> app.proxy ...]
+```
+
+`--file` takes a source on the server and its path relative to `--dir`, which may name a subfolder. In order, it:
+
+1. compares each source with the installed file, and stops, changing nothing, when none differs;
+2. refuses when the live configuration already fails `nginx -t`, so a failure afterwards can only come from these files;
+3. copies each file about to be replaced to `--backups` as `<name>.<UTC time>`. Keep that folder out of anything nginx loads; `site-backups/` beside the sites folder is the convention;
+4. installs every changed file, mode 644;
+5. runs `nginx -t` in `--container` (default `nginx`). On failure it puts every replaced file back, removes the new ones, checks that the restored configuration passes, and exits 1 without reloading. On success it reloads nginx gracefully.
+
+If it stops partway through steps 3 to 5 for any other reason, it puts the previous files back too, so the folder is never left half-changed for the next reload. It exits 0 when the files are installed or already were, 1 when nothing was installed, and 2 for a usage error. It never deletes its sources: staging them, and cleaning up, is the caller's.
+
+How a deploy calls it depends on what the server has:
+
+- **A checkout of the repo on the server:** run the generated copy from the checkout after it is updated, for example `bash scripts/deploy/install-site-files.sh --dir "$SITES" --backups "$(dirname "$SITES")/site-backups" --file nginx.server.conf app.conf`. Write a file that needs server values (a domain from the server's `.env`) to a temporary file first and pass that.
+- **No checkout, from a shell deploy:** stream it, `ssh host bash -s -- --dir ... --file ... < scripts/deploy/install-site-files.sh`, after copying the files to a temporary folder on the server.
+- **No checkout, from a Node deploy that sends one server script:** import `installSiteFilesLines` from the generated `scripts/deploy/install-site-files.mjs` beside it. It returns bash lines that carry the files and the installer inside the script, run the installer as its own process, remove the staged copies and, on failure, print the caller's `failureNote` and stop the script with the installer's status. The generated deploy uses it.
+
+```js
+import { installSiteFilesLines } from './install-site-files.mjs'
+
+const lines = installSiteFilesLines({
+  files: [{ path: 'app.conf', contents: readFileSync('nginx/app.conf') }],
+  dir: '/srv/nginx/conf.d', // backups default to site-backups/ beside it
+  container: 'nginx',
+  failureNote: 'The app containers are already updated.',
+})
+```
+
+A repo with no Node build can still take the generated files and their check. Give it a `devkit.config.mjs` with `generated: { runner: false, scripts: false, deploy: false, guard: false, siteInstall: true }`, run devkit-init at a pinned tag, `npx --yes --package github:Dynamic-Solutions-Canada/devkit#vX.Y.Z devkit-init`, and run the same command with `--check` in its gate. It needs no `package.json`.
 
 ### Guarding generated files
 

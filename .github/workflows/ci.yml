@@ -40,8 +40,12 @@ jobs:
       - name: Fetch the store hero fonts
         run: node bin/devkit-store-hero.mjs --fetch-fonts
 
+      # DEVKIT_TEST_NGINX runs the nginx file installer against a scratch nginx container, so a
+      # rollback that stops working fails here rather than on a server.
       - name: Validate
         run: npm run validate
+        env:
+          DEVKIT_TEST_NGINX: "1"
 
       # The tracked .vsix is a documented exception to "no committed build output" (D-042);
       # this fails when a rebuild from source no longer matches it.
