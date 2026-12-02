@@ -1,6 +1,7 @@
 /**
  * The dev glue devkit generates into an app (D-045, SCRIPT-7): the runner, the lifecycle npm
- * scripts, and a first `compose.dev.yml`.
+ * scripts, the deploy script and the nginx file installer it uses, the edit guard, and a first
+ * `compose.dev.yml`.
  *
  * Each output has an owner. devkit owns the whole runner file and exactly the npm script names
  * below; everything else in those files stays the app's and is never touched. `compose.dev.yml` is written once, when it does not exist, because its
@@ -26,6 +27,9 @@ export const RUNNER_PATH = 'scripts/dev/run-dev.mjs'
 export const COMPOSE_PATH = 'compose.dev.yml'
 export const DEPLOY_PATH = 'scripts/deploy/deploy-over-ssh.mjs'
 export const GUARD_PATH = 'scripts/hooks/generated-file-guard.mjs'
+/** The nginx file installer: the server-side script, and the Node helper that sends it. */
+export const SITE_INSTALL_SCRIPT_PATH = 'scripts/deploy/install-site-files.sh'
+export const SITE_INSTALL_HELPER_PATH = 'scripts/deploy/install-site-files.mjs'
 const CLAUDE_SETTINGS_PATH = '.claude/settings.json'
 
 /** The Claude Code registration for the guard (AI-11): it only names the script. */
@@ -108,13 +112,15 @@ export function planTemplates({ root, generated }) {
     plan.push({ path: relative, contents, current, executable, isExecutable })
   }
 
-  // package.json: set exactly the owned script names, keep everything else in place.
-  const packagePath = path.join(root, 'package.json')
-  const pkg = readJson(packagePath, null)
-  if (!pkg)
-    throw new Error('devkit-init: run it from an app root with a package.json')
-  const scripts = { ...pkg.scripts, ...ownedScripts(generated) }
+  // package.json: set exactly the owned script names, keep everything else in place. A repo that
+  // takes only outputs outside it, such as the site installer, needs no package.json.
   if (generated.scripts || generated.deploy) {
+    const pkg = readJson(path.join(root, 'package.json'), null)
+    if (!pkg)
+      throw new Error(
+        'devkit-init: run it from an app root with a package.json',
+      )
+    const scripts = { ...pkg.scripts, ...ownedScripts(generated) }
     add('package.json', formatJson({ ...pkg, scripts }))
   }
 
@@ -129,6 +135,20 @@ export function planTemplates({ root, generated }) {
     add(
       DEPLOY_PATH,
       readFileSync(path.join(templatesDir, 'deploy-over-ssh.mjs'), 'utf8'),
+    )
+  }
+
+  // The generated deploy installs its site file with these, and a repo with its own deploy can
+  // take them alone through `siteInstall`. The script runs on a server, so it must be executable.
+  if (generated.deploy || generated.siteInstall) {
+    add(
+      SITE_INSTALL_SCRIPT_PATH,
+      readFileSync(path.join(templatesDir, 'install-site-files.sh'), 'utf8'),
+      { executable: true },
+    )
+    add(
+      SITE_INSTALL_HELPER_PATH,
+      readFileSync(path.join(templatesDir, 'install-site-files.mjs'), 'utf8'),
     )
   }
 

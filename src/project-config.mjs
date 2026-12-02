@@ -75,6 +75,11 @@ const DEFAULTS = {
     scripts: true,
     deploy: true,
     guard: true,
+    /**
+     * The nginx file installer (`scripts/deploy/install-site-files.sh` and `.mjs`), for a repo with
+     * its own deploy. The generated deploy needs it, so `deploy: true` always writes it.
+     */
+    siteInstall: false,
   },
   /**
    * Settings for the generated deploy script, which applies its own defaults (see
@@ -270,7 +275,7 @@ function validateGenerated(generated) {
     names.some((name) => typeof generated[name] !== 'boolean')
   ) {
     fail(
-      '`generated` may set only `runner`, `scripts`, `deploy` and `guard`, each true or false',
+      '`generated` may set only `runner`, `scripts`, `deploy`, `guard` and `siteInstall`, each true or false',
     )
   }
 }

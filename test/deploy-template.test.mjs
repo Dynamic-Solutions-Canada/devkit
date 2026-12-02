@@ -47,7 +47,14 @@ case "$args" in
     fi ;;
   "exec -i "*) printf '%b' "\${FAKE_DUMP:-}" ;;
   *" up "*) echo "labels $DEPLOY_REVISION $DEPLOY_VERSION" >> "$FAKE_LOG"; exit "\${FAKE_UP_STATUS:-0}" ;;
-  "exec "*" nginx -t") exit "\${FAKE_NGINX_TEST_STATUS:-0}" ;;
+  "exec "*" nginx -t")
+    # FAKE_NGINX_TEST_STATUS lists one status per nginx -t call, in order; the last one repeats.
+    count_file="$FAKE_LOG.nginx-t"
+    echo x >> "$count_file"
+    calls=$(wc -l < "$count_file")
+    read -ra statuses <<< "\${FAKE_NGINX_TEST_STATUS:-0}"
+    index=$(( calls <= \${#statuses[@]} ? calls - 1 : \${#statuses[@]} - 1 ))
+    exit "\${statuses[$index]}" ;;
 esac
 `
 
@@ -70,7 +77,11 @@ function server(t) {
 const settings = (overrides = {}) => ({
   ...DEPLOY_DEFAULTS,
   version: '1.2.3',
-  site: { source: 'nginx.server.conf', name: 'app.conf' },
+  site: {
+    source: 'nginx.server.conf',
+    name: 'app.conf',
+    contents: Buffer.from('server { listen 80; }\n'),
+  },
   dump: {
     command: 'exec pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"',
     trailer: 'PostgreSQL database dump complete',
@@ -198,9 +209,11 @@ test('an unhealthy stack stops the deploy with its status and logs', (t) => {
 test('a site file that fails nginx -t is rolled back to the previous one', (t) => {
   const fake = server(t)
   writeFileSync(path.join(fake.sites, 'app.conf'), 'previous\n')
-  const result = deploy(fake, { env: { FAKE_NGINX_TEST_STATUS: '1' } })
+  // The live configuration passes, the new file fails, and the restored one passes again.
+  const result = deploy(fake, { env: { FAKE_NGINX_TEST_STATUS: '0 1 0' } })
   assert.equal(result.status, 1)
   assert.match(result.stderr, /failed nginx -t/)
+  assert.match(result.stderr, /app containers are already updated/)
   assert.equal(
     readFileSync(path.join(fake.sites, 'app.conf'), 'utf8'),
     'previous\n',
@@ -215,9 +228,37 @@ test('a site file that fails nginx -t is rolled back to the previous one', (t) =
 
 test('a failed first install removes the new site file', (t) => {
   const fake = server(t)
-  const result = deploy(fake, { env: { FAKE_NGINX_TEST_STATUS: '1' } })
+  const result = deploy(fake, { env: { FAKE_NGINX_TEST_STATUS: '0 1 0' } })
   assert.equal(result.status, 1)
   assert.ok(!existsSync(path.join(fake.sites, 'app.conf')))
+})
+
+test('a live nginx configuration that already fails is refused before the site file changes', (t) => {
+  const fake = server(t)
+  writeFileSync(path.join(fake.sites, 'app.conf'), 'previous\n')
+  const result = deploy(fake, { env: { FAKE_NGINX_TEST_STATUS: '1' } })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /already fails nginx -t/)
+  assert.equal(
+    readFileSync(path.join(fake.sites, 'app.conf'), 'utf8'),
+    'previous\n',
+  )
+  assert.ok(!existsSync(path.join(fake.root, 'nginx', 'site-backups')))
+  assert.equal(callIndex(result.calls, 'image prune'), -1)
+})
+
+test('the site file sent is the one read from the local checkout', (t) => {
+  const fake = server(t)
+  writeFileSync(
+    path.join(fake.repo, 'nginx.server.conf'),
+    'stale server copy\n',
+  )
+  const result = deploy(fake)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(
+    readFileSync(path.join(fake.sites, 'app.conf'), 'utf8'),
+    'server { listen 80; }\n',
+  )
 })
 
 test('an unchanged site file is left alone and nginx is not reloaded', (t) => {
@@ -253,6 +294,11 @@ test('settings come from the deploy block, the engine and package.json', (t) => 
   )
   const postgres = deploySettings(fake.repo, {})
   assert.equal(postgres.site.name, 'shop.conf')
+  assert.equal(
+    postgres.site.contents.toString(),
+    'server { listen 80; }\n',
+    'the site file is read locally, to travel with the script',
+  )
   assert.equal(postgres.version, '2.0.1')
   assert.equal(postgres.databaseService, 'db')
   assert.equal(postgres.backupsKept, 10)
@@ -295,11 +341,8 @@ test('dumps are private to the deploy user while the rest of the deploy keeps no
   assert.equal(statSync(backups).mode & 0o777, 0o700)
   const [dump] = readdirSync(backups)
   assert.equal(statSync(path.join(backups, dump)).mode & 0o777, 0o600)
-  // The site file is written after the dump step, outside its umask.
-  assert.equal(
-    statSync(path.join(fake.sites, 'app.conf')).mode & 0o077,
-    0o044 & ~process.umask(),
-  )
+  // The site file is written after the dump step, outside its umask, and always 644.
+  assert.equal(statSync(path.join(fake.sites, 'app.conf')).mode & 0o777, 0o644)
 })
 
 test('an existing backup folder is tightened to 700', (t) => {
