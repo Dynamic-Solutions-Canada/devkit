@@ -38,13 +38,14 @@ export function defaultBackupsDir(dir) {
 
 /**
  * Returns the bash lines that install `files` into `dir` on the server, for a script running
- * under `set -euo pipefail`. Unchanged files leave nginx alone; a failure restores the previous
- * files, prints `failureNote` (if any) and exits with the installer's status.
+ * under `set -euo pipefail`. Unchanged files leave nginx alone, unless an earlier run left a reload
+ * pending, which is retried. A failure restores the previous files (except a failed reload, which
+ * keeps the new ones), prints `failureNote` (if any) and exits with the installer's status.
  * @param {object} install
  * @param {{ path: string, contents: string | Buffer }[]} install.files Each file's path relative
  *   to `dir`, and its contents. They install, and roll back, together.
  * @param {string} install.dir The absolute install folder on the server, such as the nginx sites folder.
- * @param {string} [install.backups] Where replaced files are kept; `defaultBackupsDir(dir)` when unset.
+ * @param {string} [install.backups] Where replaced files and pending-reload markers are kept; `defaultBackupsDir(dir)` when unset.
  * @param {string} [install.container] The nginx container's name (default `nginx`).
  * @param {string} [install.failureNote] One line printed after a failure, for what the caller has
  *   already changed by then, such as containers that are already updated.
