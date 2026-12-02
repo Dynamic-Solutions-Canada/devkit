@@ -36,6 +36,10 @@ case "$*" in
     calls=$(wc -l < "$FAKE_LOG.nginx-t")
     read -ra statuses <<< "\${FAKE_NGINX_TEST_STATUS:-0}"
     index=$(( calls <= \${#statuses[@]} ? calls - 1 : \${#statuses[@]} - 1 ))
+    # FAKE_LOSE_ON_TEST deletes the files it matches during that numbered test, to break a restore.
+    if [[ -n \${FAKE_LOSE_ON_TEST:-} && $calls -eq \${FAKE_LOSE_ON_TEST%% *} ]]; then
+      rm -f -- \${FAKE_LOSE_ON_TEST#* }
+    fi
     exit "\${statuses[$index]}" ;;
   "exec "*" nginx -s reload") exit "\${FAKE_RELOAD_STATUS:-0}" ;;
 esac
@@ -213,6 +217,33 @@ test('a restore that still fails nginx -t says to check by hand', (t) => {
   assert.match(result.stderr, /restored configuration also fails nginx -t/)
 })
 
+test('a restore that cannot put every file back still tries them all and says so', (t) => {
+  const fake = server(t)
+  writeFileSync(path.join(fake.sites, 'a.conf'), 'previous a\n')
+  writeFileSync(path.join(fake.sites, 'b.conf'), 'previous b\n')
+  const result = fake.install(
+    [
+      ...target(fake),
+      '--file',
+      fake.source('a', 'new a\n'),
+      'a.conf',
+      '--file',
+      fake.source('b', 'new b\n'),
+      'b.conf',
+    ],
+    {
+      FAKE_NGINX_TEST_STATUS: '0 1 0',
+      // a.conf's backup vanishes during the failing test, so only b.conf can be restored.
+      FAKE_LOSE_ON_TEST: `2 ${backupsIn(fake)}/a.conf.*`,
+    },
+  )
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /could not all be restored.*Check .* by hand/)
+  assert.doesNotMatch(result.stderr, /back in place/)
+  assert.equal(read(path.join(fake.sites, 'b.conf')), 'previous b\n')
+  assert.ok(!result.calls.some((call) => call.includes('reload')))
+})
+
 test('a stop partway through installing puts the files already replaced back', (t) => {
   const fake = server(t)
   writeFileSync(path.join(fake.sites, 'a.conf'), 'previous a\n')
@@ -337,6 +368,14 @@ test('the Node helper stops the caller with the installer status and its note', 
   assert.throws(
     () => installSiteFilesLines({ files: [], dir: '/srv/nginx/conf.d' }),
     /at least one/,
+  )
+  assert.throws(
+    () =>
+      installSiteFilesLines({
+        files: [{ path: 'big.conf', contents: Buffer.alloc(64 * 1024) }],
+        dir: '/srv/nginx/conf.d',
+      }),
+    /too large to send inside one ssh command/,
   )
   assert.throws(
     () =>

@@ -135,17 +135,19 @@ fi
 backup_of=()
 installing=0
 
-# Puts every touched file back as it was: the backup copied over it, or a new file removed.
+# Puts every touched file back as it was: the backup copied over it, or a new file removed. It
+# tries every file even when one fails, and returns non-zero if any could not be put back.
 restore_previous() {
-  local position index
+  local position index failed=0
   for position in "${!backup_of[@]}"; do
     index=${changed[$position]}
     if [[ -n ${backup_of[$position]} ]]; then
-      cp -p -- "${backup_of[$position]}" "$dir/${targets[$index]}"
+      cp -p -- "${backup_of[$position]}" "$dir/${targets[$index]}" || failed=1
     else
-      rm -f -- "$dir/${targets[$index]}"
+      rm -f -- "$dir/${targets[$index]}" || failed=1
     fi
   done
+  return "$failed"
 }
 
 # Runs however the script ends. If it stopped while files were changing (a failed copy, say), the
@@ -195,7 +197,10 @@ done
 # 5. Test, then reload or roll back.
 if ! docker exec "$container" nginx -t; then
   installing=0
-  restore_previous
+  if ! restore_previous; then
+    echo "The new nginx files failed nginx -t, and the previous ones could not all be restored from $backups; nginx was not reloaded. Check $dir by hand before any reload." >&2
+    exit 1
+  fi
   echo "The new nginx files failed nginx -t; the previous ones are back in place and nginx was not reloaded." >&2
   # Confirm the restore left a working configuration for the next reload, whoever runs it.
   if ! docker exec "$container" nginx -t >/dev/null 2>&1; then

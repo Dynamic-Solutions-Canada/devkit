@@ -16,6 +16,9 @@ import path from 'node:path'
 /** The server-side installer, generated beside this file. */
 const INSTALLER = new URL('./install-site-files.sh', import.meta.url)
 
+/** The most the lines may take, leaving the caller's script room under Linux's 128 KiB limit. */
+const MAX_LINES_BYTES = 64 * 1024
+
 /** Quotes one value for bash. */
 function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`
@@ -80,7 +83,7 @@ export function installSiteFilesLines({
     ...fileArgs,
   ].join(' ')
 
-  return [
+  const lines = [
     'site_staging="$(mktemp -d)"',
     ...stage,
     'site_status=0',
@@ -91,4 +94,14 @@ export function installSiteFilesLines({
     '  exit "$site_status"',
     'fi',
   ]
+
+  // ssh hands the server shell its command as one argument, and Linux caps one argument at
+  // 128 KiB. Stop here, with room left for the rest of the caller's script, rather than fail there.
+  const size = Buffer.byteLength(lines.join('\n'))
+  if (size > MAX_LINES_BYTES) {
+    throw new Error(
+      `The nginx files are too large to send inside one ssh command (${size} bytes of ${MAX_LINES_BYTES}); copy them to the server and run install-site-files.sh there instead.`,
+    )
+  }
+  return lines
 }
