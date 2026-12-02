@@ -41,7 +41,10 @@ case "$*" in
       rm -f -- \${FAKE_LOSE_ON_TEST#* }
     fi
     exit "\${statuses[$index]}" ;;
-  "exec "*" nginx -s reload") exit "\${FAKE_RELOAD_STATUS:-0}" ;;
+  "exec "*" nginx -s reload")
+    # FAKE_KILL_ON_RELOAD kills the installer outright, as a lost server would: no trap runs.
+    [[ -z \${FAKE_KILL_ON_RELOAD:-} ]] || kill -KILL "$PPID"
+    exit "\${FAKE_RELOAD_STATUS:-0}" ;;
 esac
 `
 
@@ -270,6 +273,8 @@ test('a stop partway through installing puts the files already replaced back', (
   )
   assert.equal(read(path.join(fake.sites, 'a.conf')), 'previous a\n')
   assert.equal(read(path.join(fake.sites, 'b.conf')), 'previous b\n')
+  // No reload is owed for files that were put back.
+  assert.deepEqual(pendingIn(backupsIn(fake)), [])
   assert.ok(!result.calls.some((call) => call.includes('reload')))
 })
 
@@ -282,6 +287,134 @@ test('a failed reload after a passing test keeps the new files and fails', (t) =
   assert.equal(result.status, 1)
   assert.equal(read(path.join(fake.sites, 'app.conf')), 'new\n')
   assert.doesNotMatch(result.stderr, /back in place/)
+})
+
+/** The calls a retry makes: the test, then the reload. */
+const RETRY_CALLS = [
+  'docker exec nginx nginx -t',
+  'docker exec nginx nginx -s reload',
+]
+
+/** The markers in `dir` that say a reload is still owed. */
+const pendingIn = (dir) =>
+  readdirSync(dir).filter((name) => name.includes('.reload-pending.'))
+
+/**
+ * Installs `name` with `contents` on `fake`, and returns the result with only this run's calls.
+ * `args` adds installer arguments, and `env` sets FAKE_* behaviour.
+ */
+function installOne(fake, name, contents, { env, args = [] } = {}) {
+  rmSync(path.join(fake.root, 'calls.log'), { force: true })
+  rmSync(path.join(fake.root, 'calls.log.nginx-t'), { force: true })
+  const file = fake.source(`${name.replaceAll('/', '-')}.source`, contents)
+  return fake.install([...target(fake), ...args, '--file', file, name], env)
+}
+
+test('a failed reload is retried, and reported, by the next run; later runs leave nginx alone', (t) => {
+  const fake = server(t)
+  const failed = installOne(fake, 'app.conf', 'new\n', {
+    env: { FAKE_RELOAD_STATUS: '7' },
+  })
+  // Docker's own status is passed on, as before.
+  assert.equal(failed.status, 7)
+  assert.match(failed.stderr, /still runs its previous configuration/)
+
+  // A retry that fails too is still owed, whether the test or the reload fails.
+  const untested = installOne(fake, 'app.conf', 'new\n', {
+    env: { FAKE_NGINX_TEST_STATUS: '1' },
+  })
+  assert.equal(untested.status, 1)
+  assert.match(untested.stderr, /fails nginx -t/)
+  assert.deepEqual(untested.calls, ['docker exec nginx nginx -t'])
+  const again = installOne(fake, 'app.conf', 'new\n', {
+    env: { FAKE_RELOAD_STATUS: '7' },
+  })
+  assert.equal(again.status, 7)
+  assert.deepEqual(again.calls, RETRY_CALLS)
+
+  const retried = installOne(fake, 'app.conf', 'new\n')
+  assert.equal(retried.status, 0, retried.stderr)
+  assert.match(retried.stdout, /earlier run[\s\S]*Reloaded nginx/)
+  assert.deepEqual(retried.calls, RETRY_CALLS)
+  assert.deepEqual(pendingIn(backupsIn(fake)), [])
+
+  const settled = installOne(fake, 'app.conf', 'new\n')
+  assert.equal(settled.status, 0)
+  assert.match(settled.stdout, /nothing to do/)
+  assert.deepEqual(settled.calls, [])
+})
+
+test('a run killed between the install and the reload is retried by the next run', (t) => {
+  const fake = server(t)
+  const killed = installOne(fake, 'app.conf', 'new\n', {
+    env: { FAKE_KILL_ON_RELOAD: '1' },
+  })
+  assert.equal(killed.signal, 'SIGKILL')
+  assert.equal(read(path.join(fake.sites, 'app.conf')), 'new\n')
+
+  const retried = installOne(fake, 'app.conf', 'new\n')
+  assert.equal(retried.status, 0, retried.stderr)
+  assert.deepEqual(retried.calls, RETRY_CALLS)
+})
+
+test('a pending reload belongs to its own files and container', (t) => {
+  const fake = server(t)
+  const fail = { env: { FAKE_RELOAD_STATUS: '1' } }
+  writeFileSync(path.join(fake.sites, 'other.conf'), 'other\n')
+  installOne(fake, 'app.conf', 'new\n', fail)
+
+  // Another repo's unchanged run, and the same file for another container, do not reload.
+  assert.deepEqual(installOne(fake, 'other.conf', 'other\n').calls, [])
+  const edge = { args: ['--container', 'edge'] }
+  assert.deepEqual(installOne(fake, 'app.conf', 'new\n', edge).calls, [])
+
+  // Nor does another repo's install settle it.
+  assert.equal(installOne(fake, 'other.conf', 'changed\n').status, 0)
+  assert.equal(pendingIn(backupsIn(fake)).length, 1)
+  assert.deepEqual(installOne(fake, 'app.conf', 'new\n').calls, RETRY_CALLS)
+})
+
+test('a successful install of one file settles a reload pending for another in its set', (t) => {
+  const fake = server(t)
+  installOne(fake, 'snippets/app.proxy', 'proxy\n', {
+    env: { FAKE_RELOAD_STATUS: '1' },
+  })
+  assert.equal(pendingIn(backupsIn(fake)).length, 1)
+  const proxy = fake.source('proxy', 'proxy\n')
+  const both = installOne(fake, 'app.conf', 'new\n', {
+    args: ['--file', proxy, 'snippets/app.proxy'],
+  })
+  assert.equal(both.status, 0, both.stderr)
+  assert.deepEqual(pendingIn(backupsIn(fake)), [])
+})
+
+test('a rollback keeps a reload that was already pending, and leaves none of its own', (t) => {
+  const fake = server(t)
+  const broken = { env: { FAKE_NGINX_TEST_STATUS: '0 1 0' } }
+  assert.equal(installOne(fake, 'app.conf', 'broken\n', broken).status, 1)
+  assert.deepEqual(pendingIn(backupsIn(fake)), [])
+
+  // nginx never loaded the second version, so restoring it still owes the reload.
+  installOne(fake, 'app.conf', 'second\n', { env: { FAKE_RELOAD_STATUS: '1' } })
+  assert.equal(installOne(fake, 'app.conf', 'broken\n', broken).status, 1)
+  assert.equal(read(path.join(fake.sites, 'app.conf')), 'second\n')
+  assert.deepEqual(installOne(fake, 'app.conf', 'second\n').calls, RETRY_CALLS)
+})
+
+test('the Node helper stops on a failed reload and retries it on the next deploy', (t) => {
+  const fake = server(t)
+  const backups = path.join(fake.root, 'kept')
+  const lines = installSiteFilesLines({
+    files: [{ path: 'app.conf', contents: 'new\n' }],
+    dir: fake.sites,
+    backups,
+  })
+  assert.equal(fake.runLines(lines, { FAKE_RELOAD_STATUS: '1' }).status, 1)
+  assert.equal(pendingIn(backups).length, 1)
+  const retried = fake.runLines(lines)
+  assert.equal(retried.status, 0, retried.stderr)
+  assert.match(retried.stdout, /Reloaded nginx[\s\S]*after the install/)
+  assert.deepEqual(pendingIn(backups), [])
 })
 
 test('arguments that could reach outside the install folder, or are incomplete, are refused', (t) => {
@@ -398,7 +531,7 @@ function docker(...args) {
 }
 
 test(
-  'against a real nginx, a broken include rolls back every file and a broken live config is refused',
+  'against a real nginx, a failed reload is retried, a broken include rolls back every file and a broken live config is refused',
   {
     skip:
       process.env.DEVKIT_TEST_NGINX !== '1' &&
@@ -473,6 +606,37 @@ test(
     ])
     assert.equal(good.status, 0, good.stderr)
     assert.match(good.stdout, /reloaded nginx/)
+
+    // An empty pid file makes the real reload fail after a passing test. The next run, with the
+    // same files, must make nginx serve them.
+    const inContainer = (command) => docker('exec', name, 'sh', '-c', command)
+    const served = () =>
+      inContainer(
+        "curl -s -o /dev/null -w '%{http_code}' -H 'Host: app.test' http://127.0.0.1/",
+      ).stdout
+    const waitUntilServed = (status) => {
+      // A reload is graceful, so the old workers may answer for a moment.
+      for (let attempt = 0; attempt < 50 && served() !== status; attempt += 1) {
+        spawnSync('sleep', ['0.1'])
+      }
+      assert.equal(served(), status)
+    }
+    waitUntilServed('200')
+    const moved = [
+      [write('moved', site.replace('return 200', 'return 202')), 'app.conf'],
+    ]
+    inContainer('cp /run/nginx.pid /tmp/pid && : > /run/nginx.pid')
+    const unloaded = install(moved)
+    assert.notEqual(unloaded.status, 0)
+    assert.match(unloaded.stderr, /reload failed/)
+    assert.equal(served(), '200')
+    inContainer('cat /tmp/pid > /run/nginx.pid')
+    const retried = install(moved)
+    assert.equal(retried.status, 0, retried.stderr)
+    assert.match(retried.stdout, /retrying the reload/)
+    waitUntilServed('202')
+    assert.match(install(moved).stdout, /nothing to do/)
+    assert.equal(install([[write('site', site), 'app.conf']]).status, 0)
 
     // A broken include fails nginx -t: both files go back, and the restore passes again.
     const bad = install([

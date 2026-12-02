@@ -155,7 +155,7 @@ It refuses to start unless the local tree is clean and `HEAD` is a freshly fetch
 2. finds this checkout's running database container by its Compose labels (the service name and the checkout's folder), not through the compose files, so the lookup works on the deploy that first renames them. A docker error here stops the deploy; only no matching container counts as a first deploy with nothing to dump, and two matches are refused. It dumps the database from that container (`pg_dump`, or `mariadb-dump` when `database.engine` is `mariadb`), and stops unless the gzip file is intact and ends with the dump's completion line. An incomplete dump is deleted. The newest `backupsKept` dumps are kept. The backup folder is made private to the deploy user (700) and each dump is 600, since dumps hold every user's data. `--skip-backup` or `DEPLOY_BACKUP=0` skips this only when a dump exists another way.;
 3. fast-forwards the checkout to `main`, and stops unless it landed on the commit validated locally; when the repo has a `.gitmodules`, it then runs `git submodule sync --recursive` and `git submodule update --init --recursive`, so a build that imports a submodule gets the pinned commit;
 4. runs `docker compose up --build -d --wait`, and stops with the status and recent logs if a service is not healthy in time;
-5. installs the nginx site file if it changed, with the [nginx file installer](#installing-nginx-files-on-a-server): the live configuration must already pass `nginx -t`, the previous file is copied to `site-backups/` beside the sites folder, the new one must pass `nginx -t`, and nginx reloads gracefully. A failed test puts the previous file back and fails the deploy. The file is read from the local checkout, which is the commit being deployed, and sent with the server script;
+5. installs the nginx site file if it changed, with the [nginx file installer](#installing-nginx-files-on-a-server): the live configuration must already pass `nginx -t`, the previous file is copied to `site-backups/` beside the sites folder, the new one must pass `nginx -t`, and nginx reloads gracefully. A failed test puts the previous file back and fails the deploy. A failed reload fails the deploy too, and the next deploy retries it even if the file has not changed. The file is read from the local checkout, which is the commit being deployed, and sent with the server script;
 6. prunes dangling images (`--no-prune` or `DEPLOY_PRUNE=0` skips it).
 
 `--dry-run` runs the local refusals and prints the server script without running anything.
@@ -218,13 +218,15 @@ install-site-files.sh --dir /srv/nginx/conf.d --backups /srv/nginx/site-backups 
 
 `--file` takes a source on the server and its path relative to `--dir`, which may name a subfolder. In order, it:
 
-1. compares each source with the installed file, and stops, changing nothing, when none differs;
+1. compares each source with the installed file, and stops, changing nothing, when none differs. If an earlier run left a reload pending for one of them, it runs `nginx -t` and reloads nginx first, and says so;
 2. refuses when the live configuration already fails `nginx -t`, so a failure afterwards can only come from these files;
-3. copies each file about to be replaced to `--backups` as `<name>.<UTC time>`. Keep that folder out of anything nginx loads; `site-backups/` beside the sites folder is the convention;
+3. copies each file about to be replaced to `--backups` as `<name>.<UTC time>`. Keep that folder out of anything nginx loads; `site-backups/` beside the sites folder is the convention. It also marks the reload as pending there;
 4. installs every changed file, mode 644;
 5. runs `nginx -t` in `--container` (default `nginx`). On failure it puts every replaced file back, removes the new ones, checks that the restored configuration passes, and exits 1 without reloading. On success it reloads nginx gracefully.
 
-If it stops partway through steps 3 to 5 for any other reason, it puts the previous files back too, so the folder is never left half-changed for the next reload. It exits 0 when the files are installed or already were, 1 when nothing was installed, and 2 for a usage error. It never deletes its sources: staging them, and cleaning up, is the caller's.
+If it stops partway through steps 3 to 5 for any other reason, it puts the previous files back too, so the folder is never left half-changed for the next reload. It exits 0 when the files are installed or already were, 1 when nothing was installed, and 2 for a usage error. A reload that fails after a passing test exits non-zero (docker's status) and keeps the new files. It never deletes its sources: staging them, and cleaning up, is the caller's.
+
+A failed reload, or a run killed before it, is never lost: the next run that names the same file retries the reload, even when no file differs. The record is an empty file in `--backups`, `.<name>.reload-pending.<hash>`, one for each installed file and container, so repos sharing one nginx do not affect each other's runs. It goes once the reload succeeds. A rollback removes only the records its own run made, so a reload that was already pending stays pending. Pass the same `--backups` folder and `--container` every time, or the pending reload is not found. A reload counts as successful when `nginx -s reload` exits 0; nginx's own log shows any problem it meets while applying the configuration.
 
 How a deploy calls it depends on what the server has:
 

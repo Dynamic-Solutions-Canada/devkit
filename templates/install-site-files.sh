@@ -10,25 +10,33 @@
 #
 #   --dir        The folder the files are installed into, for example the nginx sites folder.
 #   --backups    Where replaced files are kept, as <name>.<UTC time>. Keep it out of any folder
-#                nginx loads; site-backups/ beside the sites folder is the convention.
+#                nginx loads; site-backups/ beside the sites folder is the convention. It also
+#                holds the pending-reload markers described below, so pass the same one each time.
 #   --container  The nginx container, for `nginx -t` and the reload (default: nginx).
 #   --file       A file to install: its source on the server, and its path relative to --dir
 #                (which may name a subfolder). Repeat it for each file; they install together.
 #
 # In order:
-#   1. find which files differ from the installed ones; stop, changing nothing, if none do;
+#   1. find which files differ from the installed ones; if none do, stop, changing nothing, unless
+#      an earlier run left a reload pending: then run `nginx -t` and reload, and stop;
 #   2. refuse when the live configuration already fails `nginx -t`, so a failure afterwards can
 #      only come from these files;
-#   3. copy each file about to be replaced to the backups folder;
+#   3. copy each file about to be replaced to the backups folder, and mark its reload as pending;
 #   4. install every file, mode 644;
 #   5. `nginx -t`; on failure put every previous file back, remove the ones that are new, and stop
 #      without reloading; on success reload nginx gracefully.
 # If the script stops partway through 3 to 5 for any reason, the previous files are put back too,
 # so the folder is never left half-changed for the next reload, whoever runs it.
 #
+# A pending reload is an empty file in the backups folder, .<name>.reload-pending.<hash>, for one
+# installed file and one container. It is removed only once nginx has been told to reload, or when
+# the run that created it puts the previous files back; one that was already there stays. So a
+# failed reload or a killed run is never mistaken for "nothing to do": the next run that names the
+# file retries it. Other files' markers are left alone.
+#
 # Exit status: 0 when the files are installed or already were; 1 when nothing was installed (the
 # folder is as it was); 2 for a usage error. A reload that fails after a passing test exits non-zero
-# with the new files left in place, since nginx -t has accepted them.
+# with the new files left in place, since nginx -t has accepted them, and the next run retries it.
 set -euo pipefail
 
 # Stops on a usage error; the header above documents the arguments.
@@ -111,8 +119,52 @@ for index in "${!targets[@]}"; do
   changed+=("$index")
 done
 
+# --- Pending reloads ---
+
+# The marker of each target, by index. The name carries a hash of the container and the full
+# installed path, so repos, folders and containers sharing one backups folder never share a marker.
+# Markers are empty dot files: even a folder nginx does load would be unaffected by one.
+markers=()
+for target in "${targets[@]}"; do
+  hash=$(printf '%s\n' "$container" "$dir/$target" | sha256sum)
+  markers+=("$backups/.$(basename -- "$target").reload-pending.${hash:0:16}")
+done
+
+# Succeeds when an earlier run installed one of these files and did not get to reload nginx.
+reload_is_pending() {
+  local marker
+  for marker in "${markers[@]}"; do
+    [[ ! -e $marker ]] || return 0
+  done
+  return 1
+}
+
+# Reloads nginx, then clears the markers of every file in this run. A failed reload leaves them for
+# the next run and exits with docker's status.
+reload_nginx() {
+  local status=0
+  docker exec "$container" nginx -s reload || status=$?
+  if [[ $status -ne 0 ]]; then
+    echo "The nginx files are installed and passed nginx -t, but the reload failed, so nginx still runs its previous configuration. The next run retries the reload." >&2
+    exit "$status"
+  fi
+  # nginx has reloaded, so a marker that cannot be removed only costs an extra reload next time.
+  rm -f -- "${markers[@]}" ||
+    echo "Could not remove the pending-reload markers in $backups; the next run will reload nginx again." >&2
+}
+
 if [[ ${#changed[@]} -eq 0 ]]; then
-  echo "The nginx files are already installed; nothing to do."
+  if ! reload_is_pending; then
+    echo "The nginx files are already installed; nothing to do."
+    exit 0
+  fi
+  echo "The nginx files are already installed, but an earlier run did not finish reloading nginx; retrying the reload."
+  if ! docker exec "$container" nginx -t; then
+    echo "The live nginx configuration fails nginx -t, so nginx was not reloaded; fix that first. The next run retries the reload." >&2
+    exit 1
+  fi
+  reload_nginx
+  echo "Reloaded nginx."
   exit 0
 fi
 
@@ -135,8 +187,13 @@ fi
 backup_of=()
 installing=0
 
+# The markers this run created. One that was already there records an earlier failed reload, which
+# a restore does not settle, because nginx never loaded the files being put back.
+new_markers=()
+
 # Puts every touched file back as it was: the backup copied over it, or a new file removed. It
-# tries every file even when one fails, and returns non-zero if any could not be put back.
+# tries every file even when one fails, and returns non-zero if any could not be put back. This
+# run's markers go only when every file is back.
 restore_previous() {
   local position index failed=0
   for position in "${!backup_of[@]}"; do
@@ -147,6 +204,10 @@ restore_previous() {
       rm -f -- "$dir/${targets[$index]}" || failed=1
     fi
   done
+  if [[ $failed -eq 0 && ${#new_markers[@]} -gt 0 ]]; then
+    # One left behind only costs an extra reload, so it does not make the restore a failure.
+    rm -f -- "${new_markers[@]}" || true
+  fi
   return "$failed"
 }
 
@@ -187,6 +248,14 @@ for index in "${changed[@]}"; do
   fi
 done
 
+# Marked before any file changes, so a run killed at any later point is noticed by the next one.
+for index in "${changed[@]}"; do
+  if [[ ! -e ${markers[$index]} ]]; then
+    new_markers+=("${markers[$index]}")
+    : >"${markers[$index]}"
+  fi
+done
+
 # 4. Install.
 for index in "${changed[@]}"; do
   installed="$dir/${targets[$index]}"
@@ -211,5 +280,5 @@ fi
 
 # The files passed the test and stay; a failed reload below leaves them installed.
 installing=0
-docker exec "$container" nginx -s reload
+reload_nginx
 echo "Installed the nginx files and reloaded nginx."
