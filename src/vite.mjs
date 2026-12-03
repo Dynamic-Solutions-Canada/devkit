@@ -17,8 +17,9 @@
  *     checkout's own host port to it.
  *   - `host`: `VITE_DEV_HOST` (devkit sets an IPv4 bind its proxy can reach), else Vite's default.
  *   - `allowedHosts`: every hostname devkit routes to this checkout (`VITE_DEV_ALLOWED_HOSTS`).
- *   - `watch.ignored`: worktrees inside the checkout (`.worktrees/`, D-032), which the primary
- *     checkout's container mounts but must not watch. Vite keeps its own defaults alongside.
+ *   - `watch.ignored`: worktrees inside the checkout (`.worktrees/`, D-032, and the Claude
+ *     desktop app's `.claude/worktrees/`, D-131), which the primary checkout's container mounts
+ *     but must not watch. Vite keeps its own defaults alongside.
  */
 export function devkitViteServer(env = process.env) {
   const allowedHosts = env.VITE_DEV_ALLOWED_HOSTS
@@ -31,6 +32,6 @@ export function devkitViteServer(env = process.env) {
     port: Number(env.VITE_DEV_PORT ?? 5173),
     host: env.VITE_DEV_HOST || true,
     allowedHosts,
-    watch: { ignored: ['**/.worktrees/**'] },
+    watch: { ignored: ['**/.worktrees/**', '**/.claude/worktrees/**'] },
   }
 }

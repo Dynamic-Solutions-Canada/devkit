@@ -11,7 +11,7 @@ export interface DevkitViteServer {
   host: string | true
   /** Every hostname devkit routes to this checkout, from `VITE_DEV_ALLOWED_HOSTS`. */
   allowedHosts: string[] | undefined
-  /** Ignores `.worktrees/`; Vite keeps its own defaults alongside. */
+  /** Ignores `.worktrees/` and `.claude/worktrees/`; Vite keeps its own defaults alongside. */
   watch: { ignored: string[] }
 }
 

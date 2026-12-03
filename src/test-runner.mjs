@@ -4,7 +4,7 @@
  * Walking instead of listing folders or relying on shell globs is the point: a test added in a new
  * folder runs without anyone editing a script, and an unquoted `**` cannot silently match only
  * one level. The walk skips what never holds a project's own tests (dependencies, build output,
- * submodules under `external/`, worktrees under `.worktrees/`, and every other dot-folder), so a
+ * submodules under `external/`, worktrees under `.worktrees/` and `.claude/worktrees/`, and every other dot-folder), so a
  * kit's tests run in the kit's repo and not by accident in a consumer.
  *
  * This module has no side effects on import and needs no devkit machine setup: apps run it in CI

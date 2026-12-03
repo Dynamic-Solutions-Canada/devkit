@@ -40,6 +40,7 @@ test('discovery walks every folder and skips dependencies, build output, submodu
     'apps/web/dist/f.test.mjs': '',
     'external/kit/g.test.mjs': '',
     '.worktrees/fix/test/h.test.mjs': '',
+    '.claude/worktrees/fix/test/j.test.mjs': '',
     '.vite/i.test.mjs': '',
   })
 

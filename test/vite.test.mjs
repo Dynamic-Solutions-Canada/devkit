@@ -14,7 +14,7 @@ test('server options come from the environment devkit passes to the container', 
       port: 5174,
       host: '0.0.0.0',
       allowedHosts: ['fix.app.localhost', 'app.localhost', 'localhost'],
-      watch: { ignored: ['**/.worktrees/**'] },
+      watch: { ignored: ['**/.worktrees/**', '**/.claude/worktrees/**'] },
     },
   )
 })
@@ -24,7 +24,7 @@ test('without devkit the options fall back to Vite defaults, still skipping work
     port: 5173,
     host: true,
     allowedHosts: undefined,
-    watch: { ignored: ['**/.worktrees/**'] },
+    watch: { ignored: ['**/.worktrees/**', '**/.claude/worktrees/**'] },
   })
 })
 

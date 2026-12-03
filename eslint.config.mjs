@@ -11,6 +11,7 @@ export default [
       '.artifacts/**',
       // Worktrees inside the checkout (D-032) are linted from their own checkout.
       '.worktrees/**',
+      '.claude/worktrees/**',
     ],
   },
   js.configs.recommended,
