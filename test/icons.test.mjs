@@ -273,6 +273,102 @@ test('Android gets adaptive vector XML with the art in the central 66 dp', (t) =
   )
 })
 
+/** The scale and offsets of a generated vector drawable's group. */
+function vectorGroup(xml) {
+  const read = (name) =>
+    Number(new RegExp(`android:${name}="([^"]+)"`).exec(xml)[1])
+  return {
+    scale: read('scaleX'),
+    scaleY: read('scaleY'),
+    translateX: read('translateX'),
+    translateY: read('translateY'),
+  }
+}
+
+test('the notification icon fits the art, not the viewBox, into the central 20 dp', (t) => {
+  const root = repo(t)
+  writeIcons(root)
+  const res = path.join(root, 'android/app/src/main/res')
+  const stat = readFileSync(path.join(res, 'drawable/ic_stat.xml'), 'utf8')
+  assert.match(stat, /android:width="24dp" android:height="24dp"/)
+  assert.match(
+    stat,
+    /android:fillColor="#FFFFFFFF" android:pathData="M30 20H70V80H30Z"/,
+  )
+
+  // The mono art spans x 30..70 and y 20..80 of a 100-unit viewBox. Its longer side fills the
+  // 20 dp live area and the shorter one is centred, whatever margin the master carries.
+  const { scale, scaleY, translateX, translateY } = vectorGroup(stat)
+  const near = (actual, expected) =>
+    assert.ok(
+      Math.abs(actual - expected) < 0.001,
+      `${actual} is not ${expected}`,
+    )
+  assert.equal(scale, scaleY)
+  near(20 * scale + translateY, 2)
+  near(80 * scale + translateY, 22)
+  near(30 * scale + translateX, 12 - 20 / 3)
+  near(70 * scale + translateX, 12 + 20 / 3)
+
+  // The themed launcher layer draws from the same master and keeps the master's margin.
+  const monochrome = readFileSync(
+    path.join(res, 'drawable/ic_launcher_monochrome.xml'),
+    'utf8',
+  )
+  assert.deepEqual(vectorGroup(monochrome), {
+    scale: 0.66,
+    scaleY: 0.66,
+    translateX: 21,
+    translateY: 21,
+  })
+})
+
+test('the notification icon is the same size however much margin the mono master has', (t) => {
+  const config = {
+    background: '#000000',
+    targets: { android: { res: 'res', play: false } },
+  }
+  const stat = (mono) => {
+    const root = repo(t, {
+      config,
+      masters: { 'icon.svg': ICON, 'icon-mono.svg': mono },
+    })
+    const output = planIcons(root).find(
+      (candidate) => candidate.path === 'res/drawable/ic_stat.xml',
+    )
+    return vectorGroup(output.text)
+  }
+  // The same 40 by 40 mark, once filling its viewBox and once with a wide margin around it.
+  const tight = stat(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><path fill="#FFFFFF" d="M0 0H40V40H0Z"/></svg>',
+  )
+  const padded = stat(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><path fill="#FFFFFF" d="M80 80H120V120H80Z"/></svg>',
+  )
+  assert.equal(tight.scale, 0.5)
+  assert.equal(padded.scale, 0.5)
+  assert.deepEqual([tight.translateX, tight.translateY], [2, 2])
+  assert.deepEqual([padded.translateX, padded.translateY], [-38, -38])
+})
+
+test('a mono master whose path data cannot be read fails, naming the master', (t) => {
+  const root = repo(t, {
+    config: {
+      background: '#000000',
+      targets: { android: { res: 'res', play: false } },
+    },
+    masters: {
+      'icon.svg': ICON,
+      'icon-mono.svg':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path fill="#FFFFFF" d="M0 0 L10"/></svg>',
+    },
+  })
+  assert.throws(
+    () => planIcons(root),
+    /icon-mono\.svg has a "L" path command with too few numbers/,
+  )
+})
+
 test('the check passes after writing, and names missing or changed files', (t) => {
   const root = repo(t)
   writeIcons(root)
