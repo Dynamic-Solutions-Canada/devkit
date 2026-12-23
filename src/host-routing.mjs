@@ -71,6 +71,9 @@ export function normalizeHostRouting(settings = {}) {
       'proxyBindAddress requires proxyNetwork: host; bridge mode publishes on loopback',
     )
   }
+  const proxyIpv6 = settings.proxyIpv6 ?? true
+  if (typeof proxyIpv6 !== 'boolean')
+    throw new Error('proxyIpv6 must be true or false')
   return {
     domain,
     secondaryDomains,
@@ -80,6 +83,7 @@ export function normalizeHostRouting(settings = {}) {
     publicPort,
     proxyNetwork,
     proxyBindAddress,
+    proxyIpv6,
   }
 }
 

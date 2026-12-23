@@ -516,6 +516,7 @@ Bootstrap routing options (persisted in host.json and preserved on later bootstr
   --public-scheme <http|https>  browser-facing scheme (default: http)
   --proxy-network <bridge|host> host networking supports native Linux loopback application ports
   --proxy-bind-address <ip>     private listener interface in host mode (default: 127.0.0.1)
+  --proxy-ipv6 <on|off>         also listen on IPv6 loopback, in its own container (default: on)
 
 nginx options: --upstream <http-origin>, --allow <ip-or-cidr> (repeatable),
   --ssl-certificate <path>, --ssl-certificate-key <path> (required for HTTPS).

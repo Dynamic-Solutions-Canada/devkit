@@ -150,7 +150,9 @@ export function optionalProxyListeners(config, interfaces = localInterfaces()) {
   const listeners = [
     {
       service: 'proxy-ipv6',
-      available: addresses.includes('::1'),
+      available: config.proxyIpv6 && addresses.includes('::1'),
+      // A machine that opted out gets no container and no warning about the missing one.
+      enabled: config.proxyIpv6,
       address: '::1',
     },
   ]

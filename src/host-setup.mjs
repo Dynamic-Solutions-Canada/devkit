@@ -31,7 +31,7 @@ export function bootstrapSettings(args, previous = {}) {
   }
   const options = parseOptions(
     args,
-    [...Object.keys(flags), '--secondary-domain'],
+    [...Object.keys(flags), '--secondary-domain', '--proxy-ipv6'],
     ['--secondary-domain'],
   )
   const settings = { ...previous, enabled: true }
@@ -44,6 +44,11 @@ export function bootstrapSettings(args, previous = {}) {
   }
   if (options['--secondary-domain'])
     settings.secondaryDomains = options['--secondary-domain']
+  if (options['--proxy-ipv6'] !== undefined) {
+    if (!['on', 'off'].includes(options['--proxy-ipv6']))
+      throw new Error('--proxy-ipv6 must be on or off')
+    settings.proxyIpv6 = options['--proxy-ipv6'] === 'on'
+  }
   return { ...settings, ...normalizeHostRouting(settings) }
 }
 
